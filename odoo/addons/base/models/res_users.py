@@ -204,6 +204,10 @@ class Groups(models.Model):
     def _check_one_user_type(self):
         self.users._check_one_user_type()
 
+    @api.constrains('view_access')
+    def _check_inherited_view_groups(self):
+        self.view_access._check_groups()
+
     @api.ondelete(at_uninstall=False)
     def _unlink_except_settings_group(self):
         classified = self.env['res.config.settings']._get_classified_fields()
@@ -363,6 +367,15 @@ class Users(models.Model):
         default_user = self.env.ref('base.default_user', raise_if_not_found=False)
         return default_user.sudo().groups_id if default_user else []
 
+    @api.model
+    def _default_share(self):
+        """ Value of ``share`` matching the default groups, so new users never
+        keep a NULL ``share`` and the compute only assigns when their groups
+        differ from the defaults. """
+        user_group_id = self.env['ir.model.data']._xmlid_to_res_id('base.group_user', raise_if_not_found=False)
+        default_groups = self._default_groups()
+        return not (user_group_id and user_group_id in (default_groups.ids if default_groups else []))
+
     partner_id = fields.Many2one('res.partner', required=True, ondelete='restrict', auto_join=True, index=True,
         string='Related Partner', help='Partner-related data of the user')
     login = fields.Char(required=True, help="Used to log into the system")
@@ -384,6 +397,7 @@ class Users(models.Model):
     device_ids = fields.One2many('res.device', 'user_id', string='User devices')
     login_date = fields.Datetime(related='log_ids.create_date', string='Latest authentication', readonly=False)
     share = fields.Boolean(compute='_compute_share', compute_sudo=True, string='Share User', store=True,
+         default=lambda s: s._default_share(),
          help="External user with limited access, created only for the purpose of sharing data.")
     companies_count = fields.Integer(compute='_compute_companies_count', string="Number of Companies")
     tz_offset = fields.Char(compute='_compute_tz_offset', string='Timezone offset')
@@ -531,8 +545,8 @@ class Users(models.Model):
     def _compute_share(self):
         user_group_id = self.env['ir.model.data']._xmlid_to_res_id('base.group_user')
         internal_users = self.filtered_domain([('groups_id', 'in', [user_group_id])])
-        internal_users.share = False
-        (self - internal_users).share = True
+        internal_users.filtered(lambda u: u.share).share = False
+        (self - internal_users).filtered(lambda u: not u.share).share = True
 
     @api.depends('company_id')
     def _compute_companies_count(self):
@@ -569,14 +583,17 @@ class Users(models.Model):
     def onchange_parent_id(self):
         return self.partner_id.onchange_parent_id()
 
-    def _fetch_query(self, query, fields):
-        records = super()._fetch_query(query, fields)
-        if not set(USER_PRIVATE_FIELDS).isdisjoint(field.name for field in fields):
-            if self.browse().has_access('write'):
-                return records
-            for fname in USER_PRIVATE_FIELDS:
-                self.env.cache.update(records, self._fields[fname], repeat('********'))
-        return records
+    @property
+    def USER_PRIVATE_FIELDS(self):
+        return list(USER_PRIVATE_FIELDS)
+
+    def _field_to_sql(self, alias, fname, query=None, flush=True):
+        if (
+            fname.split('.', 1)[0] in self.USER_PRIVATE_FIELDS
+            and not self.browse().has_access('write')
+        ):
+            return SQL("'********'")
+        return super()._field_to_sql(alias, fname, query, flush)
 
     @api.constrains('company_id', 'company_ids', 'active')
     def _check_company(self):
@@ -611,6 +628,12 @@ class Users(models.Model):
                     raise ValidationError(
                         _('The action "%s" cannot be set as the home action because it requires a record to be selected beforehand.', action.name)
                     )
+
+    @api.constrains('email', 'share')
+    def _check_email(self):
+        for user in self:
+            if user.share and len(tools.email_normalize_all(user.email)) > 1:
+                raise ValidationError(_('The user cannot have more than one email address.'))
 
 
     @api.constrains('groups_id')
@@ -682,24 +705,16 @@ class Users(models.Model):
         except Exception:
             # may happen if aggregate_spec == '__count', for instance
             fname = None
-        if fname in USER_PRIVATE_FIELDS:
+        if fname in self.USER_PRIVATE_FIELDS:
             raise AccessError(_("Cannot aggregate on %s parameter", fname))
         return super()._read_group_select(aggregate_spec, query)
 
     @api.model
     def _read_group_groupby(self, groupby_spec, query):
         fname, __, __ = models.parse_read_group_spec(groupby_spec)
-        if fname in USER_PRIVATE_FIELDS:
+        if fname in self.USER_PRIVATE_FIELDS:
             raise AccessError(_("Cannot groupby on %s parameter", fname))
         return super()._read_group_groupby(groupby_spec, query)
-
-    @api.model
-    def _search(self, domain, offset=0, limit=None, order=None):
-        if not self.env.su and domain:
-            domain_fields = {term[0] for term in domain if isinstance(term, (tuple, list))}
-            if domain_fields.intersection(USER_PRIVATE_FIELDS):
-                raise AccessError(_('Invalid search criterion'))
-        return super()._search(domain, offset, limit, order)
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -900,7 +915,7 @@ class Users(models.Model):
     def _get_invalidation_fields(self):
         return {
             'groups_id', 'active', 'lang', 'tz', 'company_id', 'company_ids',
-            *USER_PRIVATE_FIELDS,
+            *self.USER_PRIVATE_FIELDS,
             *self._get_session_token_fields()
         }
 
@@ -2286,10 +2301,6 @@ class APIKeysUser(models.Model):
     @property
     def SELF_READABLE_FIELDS(self):
         return super().SELF_READABLE_FIELDS + ['api_key_ids']
-
-    @property
-    def SELF_WRITEABLE_FIELDS(self):
-        return super().SELF_WRITEABLE_FIELDS + ['api_key_ids']
 
     def _rpc_api_keys_only(self):
         """ To be overridden if RPC access needs to be restricted to API keys, e.g. for 2FA """

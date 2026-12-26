@@ -10,7 +10,7 @@ import psycopg2
 import pytz
 
 from odoo import api, Command, fields, models
-from odoo.tools import OrderedSet
+from odoo.tools import OrderedSet, is_list_of
 from odoo.tools.translate import _, code_translations, LazyTranslate
 
 _lt = LazyTranslate(__name__)
@@ -208,6 +208,17 @@ class IrFieldsConverter(models.AbstractModel):
         except ValueError:
             msg = _("'%s' does not seem to be a valid JSON for field '%%(field)s'")
             raise self._format_import_error(ValueError, msg, value)
+
+    def _str_to_properties_definition(self, model, field, value):
+        definition, warnings = self._str_to_json(model, field, value)
+        try:
+            if not is_list_of(definition, dict):
+                raise ValueError("Properties definitions must be dicts")  # noqa: TRY301
+            field.convert_to_cache(definition, model)
+        except ValueError as error:
+            msg = _("'%(value)s' does not seem to be a valid properties definition for field '%%(field)s': %(error)s")
+            raise self._format_import_error(ValueError, msg, {'value': value, 'error': str(error)})
+        return definition, warnings
 
     def _str_to_properties(self, model, field, value):
 
@@ -439,8 +450,9 @@ class IrFieldsConverter(models.AbstractModel):
         # Cache translations so they don't have to be reloaded from scratch on
         # every row of the file
         tnx_cache = self._cr.cache.setdefault(self._name, {})
-        if src in tnx_cache:
-            return tnx_cache[src]
+        cache_key = (field.model_name, field.name, src)
+        if cache_key in tnx_cache:
+            return tnx_cache[cache_key]
 
         values = OrderedSet()
         self.env['ir.model.fields.selection'].flush_model()
@@ -455,7 +467,7 @@ class IrFieldsConverter(models.AbstractModel):
             name.pop('en_US')
             values.update(name.values())
 
-        result = tnx_cache[src] = list(values)
+        result = tnx_cache[cache_key] = list(values)
         return result
 
     @api.model

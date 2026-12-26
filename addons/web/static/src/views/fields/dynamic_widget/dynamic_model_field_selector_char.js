@@ -17,15 +17,23 @@ export class DynamicModelFieldSelectorChar extends CharField {
         resModel: { type: String, optional: true },
         onlySearchable: { type: Boolean, optional: true },
         followRelations: { type: Boolean, optional: true },
+        required: { type: Boolean, optional: true },
     };
 
     /**
      * Update record
      *
      * @param {string} value
+     * @param {Object} [fieldInfo]
      * @private
      */
-    async _onRecordUpdate(value) {
+    async _onRecordUpdate(value, fieldInfo) {
+        if (value && !fieldInfo?.fieldDef) {
+            // if the path doesn't match any field discard it
+            // and re-render the selector with the current value
+            this.render();
+            return;
+        }
         await this.props.record.update({ [this.props.name]: value });
     }
 
@@ -87,6 +95,7 @@ export const dynamicModelFieldSelectorChar = {
         return {
             followRelations: options.follow_relations ?? true,
             onlySearchable: exprToBoolean(options.only_searchable),
+            required: dynamicInfo.required,
             resModel: options.model,
         };
     },

@@ -22,7 +22,7 @@ import {
 import { browser } from "@web/core/browser/browser";
 import { registry } from "@web/core/registry";
 import { WebClient } from "@web/webclient/webclient";
-import { router, routerBus } from "@web/core/browser/router";
+import { router, routerBus, startRouter } from "@web/core/browser/router";
 import { redirect } from "@web/core/utils/urls";
 import { ControlPanel } from "@web/search/control_panel/control_panel";
 import { _t } from "@web/core/l10n/translation";
@@ -65,6 +65,7 @@ defineActions([
     {
         id: 2,
         xml_id: "action_2",
+        name: "Server Action 2",
         type: "ir.actions.server",
     },
     {
@@ -1018,10 +1019,75 @@ describe(`new urls`, () => {
         });
 
         await mountWebClient();
+        await contains(".modal .btn-primary").click();
         expect(browser.location.href).toBe("http://example.com/odoo/action-2/2", {
             message: "url did not change",
         });
         expect.verifySteps(["action: 2"]);
+    });
+
+    test("server action from the url asks for confirmation", async () => {
+        redirect("/odoo/action-2?active_ids=3");
+        onRpc("/web/action/run", async (request) => {
+            const { params } = await request.json();
+            expect.step({ action: params.action_id, active_ids: params.context.active_ids });
+            return 1001;
+        });
+
+        await mountWebClient();
+        expect(".modal-body p").toHaveText("Are you sure you want to run Server Action 2?");
+        expect.verifySteps([]);
+
+        await contains(".modal .btn-primary").click();
+        await animationFrame();
+        expect.verifySteps([{ action: 2, active_ids: [3] }]);
+        expect(".modal").toHaveCount(0);
+        expect(".test_client_action").toHaveText("ClientAction_Id 1");
+    });
+
+    test("discarded server action from the url is not run", async () => {
+        redirect("/odoo/action-2?menu_id=1");
+        onRpc("/web/action/run", () => expect.step("run"));
+
+        await mountWebClient();
+        await contains(".modal .btn-secondary").click();
+        await animationFrame();
+        expect(".modal").toHaveCount(0);
+        expect(".test_client_action").toHaveText("ClientAction_Id 1");
+        expect.verifySteps([]);
+    });
+
+    test("discarded server action of the url menu is not run", async () => {
+        defineMenus([{ id: 3, actionID: 2 }]);
+        redirect("/odoo?menu_id=3");
+        onRpc("/web/action/run", () => expect.step("run"));
+
+        await mountWebClient();
+        await contains(".modal .btn-secondary").click();
+        await animationFrame();
+        expect(".modal").toHaveCount(0);
+        expect.verifySteps([]);
+    });
+
+    test("server action from the url with don't ask again", async () => {
+        redirect("/odoo/action-2");
+        onRpc("/web/action/run", () => {
+            expect.step("run");
+            return 1001;
+        });
+
+        await mountWebClient();
+        await contains(".modal input[type=checkbox]").click();
+        await contains(".modal .btn-primary").click();
+        await animationFrame();
+        expect.verifySteps(["run"]);
+
+        redirect("/odoo/action-2");
+        startRouter();
+        await getService("action").loadState();
+        await animationFrame();
+        expect(".modal").toHaveCount(0);
+        expect.verifySteps(["run"]);
     });
 
     test("server action returning act_window", async () => {
@@ -1029,6 +1095,7 @@ describe(`new urls`, () => {
             {
                 id: 2000,
                 xml_id: "action_2000",
+                name: "Server Action 2000",
                 type: "ir.actions.server",
                 path: "my-path",
             },
@@ -1049,6 +1116,7 @@ describe(`new urls`, () => {
         redirect("/odoo/my-path/2");
         logHistoryInteractions();
         await mountWebClient();
+        await contains(".modal .btn-primary").click();
         expect(browser.location.href).toBe("http://example.com/odoo/my-path/2", {
             message: "url did not change",
         });
@@ -1091,6 +1159,7 @@ describe(`new urls`, () => {
         });
 
         await mountWebClient();
+        await contains(".modal .btn-primary").click();
         expect(browser.location.href).toBe("http://example.com/odoo/action-2?active_ids=3", {
             message: "url did not change",
         });
@@ -1410,6 +1479,108 @@ describe(`new urls`, () => {
         ]);
     });
 
+    test("properly reload dynamic actions from sessionStorage (form view)", async () => {
+        patchWithCleanup(browser.sessionStorage, {
+            setItem(key, value) {
+                expect.step(`set ${key}-${value}`);
+                super.setItem(key, value);
+            },
+            getItem(key) {
+                const res = super.getItem(key);
+                expect.step(`get ${key}-${res}`);
+                return res;
+            },
+        });
+
+        await mountWebClient();
+
+        await getService("action").doAction(
+            {
+                type: "ir.actions.act_window",
+                res_model: "partner",
+                views: [
+                    [false, "list"],
+                    [666, "form"],
+                ],
+            },
+            { props: { resId: 1 }, viewType: "form" }
+        );
+        await animationFrame();
+
+        expect(`.o_form_view`).toHaveCount(1);
+
+        expect.verifySteps([
+            "get menu_id-null",
+            'set current_action-{"type":"ir.actions.act_window","res_model":"partner","views":[[false,"list"],[666,"form"]]}',
+        ]);
+
+        expect(browser.location.href).toBe("http://example.com/odoo/m-partner/1");
+
+        // Emulate a Reload
+        routerBus.trigger("ROUTE_CHANGE");
+        await animationFrame();
+        await animationFrame();
+        expect(`.o_form_view`).toHaveCount(1);
+        expect.verifySteps([
+            "get menu_id-null",
+            'get current_action-{"type":"ir.actions.act_window","res_model":"partner","views":[[false,"list"],[666,"form"]]}',
+            'set current_action-{"type":"ir.actions.act_window","res_model":"partner","views":[[false,"list"],[666,"form"]]}',
+        ]);
+    });
+
+    test("don't reload actions from sessionStorage (form view)", async () => {
+        patchWithCleanup(browser.sessionStorage, {
+            setItem(key, value) {
+                expect.step(`set ${key}-${value}`);
+                super.setItem(key, value);
+            },
+            getItem(key) {
+                const res = super.getItem(key);
+                expect.step(`get ${key}-${res}`);
+                return res;
+            },
+        });
+
+        // Prepare a stored action
+        browser.sessionStorage.setItem(
+            "current_action",
+            JSON.stringify({
+                id: 9001,
+                name: "Partners",
+                type: "ir.actions.act_window",
+                res_model: "partner",
+                views: [
+                    [false, "list"],
+                    [666, "form"],
+                ],
+                context: {},
+            })
+        );
+
+        defineActions([
+            {
+                id: 9001,
+                name: "Partners",
+                type: "ir.actions.act_window",
+                res_model: "partner",
+                views: [
+                    [false, "list"],
+                    [666, "form"],
+                ],
+            },
+        ]);
+
+        redirect("/odoo/m-partner/1");
+        await mountWebClient();
+        expect(`.o_form_view`).toHaveCount(1);
+        expect.verifySteps([
+            'set current_action-{"id":9001,"name":"Partners","type":"ir.actions.act_window","res_model":"partner","views":[[false,"list"],[666,"form"]],"context":{}}',
+            "get menu_id-null",
+            'get current_action-{"id":9001,"name":"Partners","type":"ir.actions.act_window","res_model":"partner","views":[[false,"list"],[666,"form"]],"context":{}}',
+            'set current_action-{"res_model":"partner","res_id":1,"type":"ir.actions.act_window","views":[[false,"form"]]}',
+        ]);
+    });
+
     test("menu jumping fix: multiple menus sharing same action", async () => {
         // Test case for menu jumping issue when multiple menus share the same action
         // Scenario: User navigates to Sale->Customers, then F5 reload should stay in Sale, not jump to Account
@@ -1417,9 +1588,12 @@ describe(`new urls`, () => {
             {
                 id: 9001,
                 name: "Partners",
-                res_model: "partner", 
+                res_model: "partner",
                 type: "ir.actions.act_window",
-                views: [[false, "list"], [false, "form"]],
+                views: [
+                    [false, "list"],
+                    [false, "form"],
+                ],
             },
         ]);
 
@@ -1428,7 +1602,7 @@ describe(`new urls`, () => {
             // Sale App
             { id: 100, name: "Sale", appID: 100, children: [101] },
             { id: 101, name: "Customers", appID: 100, actionID: 9001, parent_id: 100 },
-            // Account App  
+            // Account App
             { id: 200, name: "Accounting", appID: 200, children: [201] },
             { id: 201, name: "Customers", appID: 200, actionID: 9001, parent_id: 200 }, // Same action!
         ]);
@@ -1469,7 +1643,6 @@ describe(`new urls`, () => {
             "Update the state without updating URL, nextState: actionStack,action",
         ]);
     });
-
 });
 
 describe(`legacy urls`, () => {
@@ -1874,6 +2047,7 @@ describe(`legacy urls`, () => {
         });
 
         await mountWebClient();
+        await contains(".modal .btn-primary").click();
         // pushState was not called
         expect.verifySteps([{ action: 2, active_ids: [3] }]);
     });

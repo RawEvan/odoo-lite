@@ -230,6 +230,13 @@ class TestHttpStatic(TestHttpStaticCommon):
                 assert_filename='pyramid.of.gizeh.png',
             )
 
+        with self.subTest("long name"):
+            res = self.assertDownloadGizeh(
+                f'/web/content/test_http.gizeh_png?filename={"a" * 4000}.png',
+                assert_filename=f'{"a" * 100}.png',
+            )
+            self.assertEqual(res.headers['Content-Disposition'], f'inline; filename={"a" * 100}.png')
+
     def test_static12_not_found_to_placeholder(self):
         with self.subTest(x_sendfile=False):
             self.assertDownloadPlaceholder('/web/image/idontexist')
@@ -423,7 +430,7 @@ class TestHttpStatic(TestHttpStaticCommon):
             earth[field] = data
             res = self.url_open(f'/web/image/test_http.stargate/{earth.id}/{field}')
             self.assertEqual(res.headers['Content-Type'], 'application/octet-stream')  # Shouldn't be text/html
-            self.assertEqual(res.headers['Content-Security-Policy'], "default-src 'none'")
+            self.assertEqual(res.headers['Content-Security-Policy'], "default-src 'none'; form-action 'none'")
 
     def test_static23_remove_cache_control_wkhmtltopdf(self):
         session = self.authenticate(None, None)
@@ -473,6 +480,9 @@ class TestHttpStatic(TestHttpStaticCommon):
             assert_headers={},
             assert_content=b'non base64 value',
         )
+
+    def test_static25_users_cant_force_mimetype(self):
+        self.assertDownloadGizeh('/web/image/test_http.gizeh_png?mimetype=image/jpeg')
 
 
 @tagged('post_install', '-at_install')

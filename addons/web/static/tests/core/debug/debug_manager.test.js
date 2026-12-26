@@ -425,6 +425,60 @@ describe("DebugMenu", () => {
         expect(".modal #formview_default_fields option:nth-child(2)").toHaveText("Name = p1");
     });
 
+    test("set defaults: fields are sorted by label", async () => {
+        serverState.debug = "1";
+
+        class Partner extends models.Model {
+            _name = "partner";
+
+            zone = fields.Char({ string: "Zone" });
+            code = fields.Char({ string: "Code" });
+            reference = fields.Char({ string: "Reference" });
+            alias = fields.Char({ string: "Alias" });
+
+            _records = [{ id: 1, zone: "z", code: "c", reference: "r", alias: "a" }];
+
+            _views = {
+                "form,18": /* xml */ `
+                    <form>
+                        <field name="zone"/>
+                        <field name="code"/>
+                        <field name="reference"/>
+                        <field name="alias"/>
+                    </form>
+                `,
+            };
+        }
+
+        class IrUiView extends models.Model {
+            _name = "ir.ui.view";
+
+            name = fields.Char();
+            model = fields.Char();
+
+            _records = [{ id: 18 }];
+        }
+
+        defineModels([Partner, IrUiView]);
+        await mountWithCleanup(WebClient);
+        await getService("action").doAction({
+            name: "Partners",
+            res_model: "partner",
+            res_id: 1,
+            type: "ir.actions.act_window",
+            views: [[18, "form"]],
+        });
+        await contains(".o_debug_manager button").click();
+        await contains(".dropdown-menu .dropdown-item:contains('Set Default Values')").click();
+        expect(queryAllTexts(".modal #formview_default_fields option")).toEqual([
+            "",
+            "Alias = a",
+            "Code = c",
+            "Reference = r",
+            "Zone = z",
+        ]);
+    });
+
     test("set defaults: click close", async () => {
         serverState.debug = "1";
 
@@ -786,19 +840,99 @@ describe("DebugMenu", () => {
 
         expect(queryAllTexts`.modal #formview_default_fields option`).toEqual([
             "",
-            "Foo = 121212121212121212121212121212121212121212121212121212121...",
             "Description = 121212121212121212121212121212121212121212121212121212121...",
+            "Foo = 121212121212121212121212121212121212121212121212121212121...",
         ]);
 
         expect(queryAllProperties(".modal #formview_default_fields option", "value")).toEqual([
             "",
-            "foo",
             "description",
+            "foo",
         ]);
 
         await contains(".modal #formview_default_fields").select("foo");
         await contains(".modal .modal-footer button:nth-child(2)").click();
         expect(".modal").toHaveCount(0);
         expect(argSteps).toEqual([["partner", "foo", fooValue, true, true, false]]);
+    });
+
+    test("set defaults: settings default value with date and datetime values", async () => {
+        serverState.debug = "1";
+
+        const dateValue = "2024-01-01 00:00:00";
+        const datetimeValue = "2024-01-01 12:34:56";
+        const argSteps = [];
+
+        onRpc("ir.default", "set", async (args) => {
+            argSteps.push(args.args);
+            return true;
+        });
+
+        class Partner extends models.Model {
+            _name = "partner";
+
+            dateField = fields.Date();
+            datetimeField = fields.Datetime();
+
+            _records = [
+                {
+                    id: 1,
+                    display_name: "p1",
+                    dateField: dateValue,
+                    datetimeField: datetimeValue,
+                },
+            ];
+
+            _views = {
+                form: `
+                    <form>
+                        <field name="dateField"/>
+                        <field name="datetimeField"/>
+                    </form>`,
+            };
+        }
+
+        defineModels([Partner]);
+
+        await mountWithCleanup(WebClient);
+
+        await getService("action").doAction({
+            name: "Partners",
+            res_model: "partner",
+            res_id: 1,
+            type: "ir.actions.act_window",
+            views: [[false, "form"]],
+        });
+        await contains(".o_debug_manager button").click();
+        await contains(".dropdown-menu .dropdown-item:contains('Set Default Values')").click();
+        expect(".modal").toHaveCount(1);
+
+        expect(queryAllTexts`.modal #formview_default_fields option`).toEqual([
+            "",
+            "Date field = 01/01/2024",
+            "Datetime field = 01/01/2024 13:34:56",
+        ]);
+
+        expect(queryAllProperties(".modal #formview_default_fields option", "value")).toEqual([
+            "",
+            "dateField",
+            "datetimeField",
+        ]);
+
+        await contains(".modal #formview_default_fields").select("dateField");
+        await contains(".modal .modal-footer button:nth-child(2)").click();
+        expect(".modal").toHaveCount(0);
+
+        await contains(".o_debug_manager button").click();
+        await contains(".dropdown-menu .dropdown-item:contains('Set Default Values')").click();
+        expect(".modal").toHaveCount(1);
+        await contains(".modal #formview_default_fields").select("datetimeField");
+        await contains(".modal .modal-footer button:nth-child(2)").click();
+        expect(".modal").toHaveCount(0);
+
+        expect(argSteps).toEqual([
+            ["partner", "dateField", "2024-01-01", true, true, false],
+            ["partner", "datetimeField", "2024-01-01 12:34:56", true, true, false],
+        ]);
     });
 });
